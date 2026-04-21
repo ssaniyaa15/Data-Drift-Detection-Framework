@@ -17,6 +17,14 @@ drift_thresholds:
 
 # Number of batches for rolling PSI smoothing.
 rolling_window_batches: 5
+# Minimum batch/reference sample size required for stable PSI.
+min_psi_sample_size: 50
+# Skip PSI when missingness is above this ratio.
+max_missing_ratio_for_psi: 0.95
+# Minimum unique numeric values required before numeric PSI is computed.
+min_unique_numeric_for_psi: 5
+# Maximum categorical levels used for PSI before feature is treated as unstable.
+max_categorical_levels_for_psi: 50
 # Cooldown window that suppresses repeated HIGH alerts.
 alert_cooldown_batches: 5
 # Default monitoring batch size used by CLI workflows.

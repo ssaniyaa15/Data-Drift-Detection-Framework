@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,6 +59,16 @@ FEATURE_CLINICAL_CONTEXT = {
 }
 
 
+def safe_float(value: Any, default: float = 0.0) -> float:
+    """Safely cast values to float without raising on None/invalid payloads."""
+    try:
+        if value is None:
+            return default
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def generate_batch_summary(batch_record: dict[str, Any], baseline_metrics: dict[str, Any]) -> str:
     """Generate a concise 3-sentence narrative for batch replay analysis."""
     batch_id = str(batch_record.get("batch_id", "unknown_batch"))
@@ -74,7 +85,7 @@ def generate_batch_summary(batch_record: dict[str, Any], baseline_metrics: dict[
         (
             (
                 feature_name,
-                float(
+                safe_float(
                     (
                         payload.get("psi", {})
                         if isinstance(payload.get("psi"), dict)
@@ -233,16 +244,29 @@ class AlertEngine:
         """Parse statistical detector report into standardized counts and scores."""
         if not statistical_report:
             return {
+                "has_drift": False,
                 "drifted_features": [],
+                "moderate_features": [],
+                "important_drifted_features": [],
+                "important_moderate_features": [],
+                "num_drifted_features": 0,
+                "num_moderate_features": 0,
+                "important_num_drifted_features": 0,
+                "important_num_moderate_features": 0,
                 "feature_psi": {},
                 "weighted_drift_score": 0.0,
                 "statistical_drift_detected": False,
             }
 
+        summary = statistical_report.get("summary", {})
+        if not isinstance(summary, dict):
+            summary = {}
         features = statistical_report.get("features", {})
         drifted_features: list[str] = []
+        moderate_features: list[str] = []
         feature_psi: dict[str, float] = {}
         weighted_drift_score = 0.0
+        psi_missing_features: list[str] = []
 
         for feature_name, feature_payload in features.items():
             weight = self._feature_weight(feature_name)
@@ -256,18 +280,80 @@ class AlertEngine:
             psi_info = rolling_psi_info if isinstance(rolling_psi_info, dict) else feature_payload.get("psi")
             psi_value = 0.0
             if isinstance(psi_info, dict) and "psi" in psi_info:
-                psi_value = float(psi_info.get("psi", 0.0))
+                raw_psi_value = psi_info.get("psi", 0.0)
+                psi_value = safe_float(raw_psi_value, default=0.0)
+                if raw_psi_value is None:
+                    psi_missing_features.append(feature_name)
 
             if feature_payload.get("drift_detected") is True:
                 drifted_features.append(feature_name)
                 feature_psi[feature_name] = psi_value
                 weighted_drift_score += psi_value * weight
+            elif psi_value >= 0.1:
+                moderate_features.append(feature_name)
+                feature_psi[feature_name] = psi_value
 
+        summary_drifted = summary.get("drifted_features", [])
+        if isinstance(summary_drifted, list):
+            drifted_features = list(dict.fromkeys([*drifted_features, *[str(feature) for feature in summary_drifted]]))
+        summary_moderate = summary.get("moderate_features", [])
+        if isinstance(summary_moderate, list):
+            moderate_features = list(
+                dict.fromkeys([*moderate_features, *[str(feature) for feature in summary_moderate]])
+            )
+        important_drifted_features = summary.get("important_drifted_features", [])
+        if isinstance(important_drifted_features, list):
+            important_drifted_features = [str(feature) for feature in important_drifted_features]
+        else:
+            important_drifted_features = [feature for feature in drifted_features if feature in FEATURE_WEIGHTS]
+        important_moderate_features = summary.get("important_moderate_features", [])
+        if isinstance(important_moderate_features, list):
+            important_moderate_features = [str(feature) for feature in important_moderate_features]
+        else:
+            important_moderate_features = [feature for feature in moderate_features if feature in FEATURE_WEIGHTS]
+
+        for feature_name, psi_value in (summary.get("psi_scores", {}) or {}).items():
+            feature_psi[str(feature_name)] = safe_float(psi_value, default=0.0)
+        weighted_drift_score = sum(
+            feature_psi.get(feature_name, 0.0) * self._feature_weight(feature_name)
+            for feature_name in drifted_features
+        )
+
+        if psi_missing_features:
+            logging.warning(
+                "Missing PSI values defaulted to 0.0 for features: %s",
+                ", ".join(sorted(set(psi_missing_features))),
+            )
+
+        num_drifted_features = int(summary.get("num_drifted_features", len(drifted_features)))
+        num_moderate_features = int(summary.get("num_moderate_features", len(moderate_features)))
+        important_num_drifted_features = int(
+            summary.get(
+                "important_num_drifted_features",
+                len([feature for feature in drifted_features if feature in FEATURE_WEIGHTS]),
+            )
+        )
+        important_num_moderate_features = int(
+            summary.get(
+                "important_num_moderate_features",
+                len([feature for feature in moderate_features if feature in FEATURE_WEIGHTS]),
+            )
+        )
+        has_drift = bool(summary.get("has_drift", num_drifted_features > 0))
         return {
+            "has_drift": has_drift,
             "drifted_features": drifted_features,
+            "moderate_features": moderate_features,
+            "important_drifted_features": important_drifted_features,
+            "important_moderate_features": important_moderate_features,
+            "num_drifted_features": num_drifted_features,
+            "num_moderate_features": num_moderate_features,
+            "important_num_drifted_features": important_num_drifted_features,
+            "important_num_moderate_features": important_num_moderate_features,
             "feature_psi": feature_psi,
             "weighted_drift_score": float(weighted_drift_score),
-            "statistical_drift_detected": bool(len(drifted_features) > 0),
+            "statistical_drift_detected": bool(num_drifted_features > 0),
+            "psi_missing": bool(len(psi_missing_features) > 0),
         }
 
     @staticmethod
@@ -348,6 +434,8 @@ class AlertEngine:
         stats_signals: dict[str, Any],
         stream_triggered: bool,
         concept_triggered: bool,
+        performance_degraded: bool,
+        data_quality_warning_count: int,
     ) -> tuple[AlertLevel | None, list[str], float, bool]:
         """Apply LOW/MEDIUM/HIGH classification rules from detector outputs."""
         features = [
@@ -355,29 +443,46 @@ class AlertEngine:
             for feature in list(dict.fromkeys(stats_signals.get("drifted_features", [])))
             if feature not in ID_COLUMNS
         ]
+        moderate_features = [
+            feature
+            for feature in list(dict.fromkeys(stats_signals.get("moderate_features", [])))
+            if feature not in ID_COLUMNS
+        ]
+        important_features = [
+            feature
+            for feature in list(dict.fromkeys(stats_signals.get("important_drifted_features", [])))
+            if feature not in ID_COLUMNS
+        ]
+        important_moderate_features = [
+            feature
+            for feature in list(dict.fromkeys(stats_signals.get("important_moderate_features", [])))
+            if feature not in ID_COLUMNS
+        ]
         self._latest_feature_psi = {
-            feature: float(score)
+            feature: safe_float(score)
             for feature, score in stats_signals.get("feature_psi", {}).items()
-            if feature in features
+            if feature in features or feature in moderate_features or feature in important_features
         }
-        weighted_drift_score = float(stats_signals.get("weighted_drift_score", 0.0))
-        statistical_drift_detected = bool(stats_signals.get("statistical_drift_detected", False))
-        combined_signal = stream_triggered or concept_triggered
-
-        if not statistical_drift_detected and not combined_signal:
+        weighted_drift_score = safe_float(stats_signals.get("weighted_drift_score", 0.0))
+        significant_count = int(stats_signals.get("num_drifted_features", len(features)))
+        moderate_count = int(stats_signals.get("num_moderate_features", len(moderate_features)))
+        important_significant_count = int(stats_signals.get("important_num_drifted_features", significant_count))
+        important_moderate_count = int(stats_signals.get("important_num_moderate_features", moderate_count))
+        has_statistical_drift = bool(stats_signals.get("has_drift", important_significant_count > 0))
+        if not has_statistical_drift and moderate_count <= 0 and data_quality_warning_count <= 1:
             return None, [], 0.0, False
 
-        if weighted_drift_score < 1.0:
-            level: AlertLevel = "LOW"
-        elif weighted_drift_score <= 3.0:
-            level = "MEDIUM"
-        else:
+        level: AlertLevel = "LOW"
+        if (
+            important_significant_count >= 3
+            or (important_significant_count >= 1 and performance_degraded)
+            or (important_significant_count >= 1 and data_quality_warning_count > 4)
+        ):
             level = "HIGH"
-
-        if level == "HIGH" and (not statistical_drift_detected or not combined_signal):
+        elif important_significant_count >= 1 or important_moderate_count >= 2 or data_quality_warning_count > 1:
             level = "MEDIUM"
-        elif level == "MEDIUM" and not statistical_drift_detected and combined_signal:
-            level = "MEDIUM"
+        elif stream_triggered or concept_triggered:
+            level = "LOW"
 
         suppressed_by_cooldown = False
         if level == "HIGH":
@@ -393,7 +498,8 @@ class AlertEngine:
                 self._last_high_alert_batch_index = current_batch_index
                 self._last_high_alert_time = self._utc_timestamp()
 
-        return level, features, weighted_drift_score, suppressed_by_cooldown
+        affected = important_features if important_features else (features if features else moderate_features)
+        return level, affected, weighted_drift_score, suppressed_by_cooldown
 
     def _save_alert(self, alert: AlertRecord) -> None:
         """Persist one alert record into SQLite."""
@@ -428,6 +534,7 @@ class AlertEngine:
         stream_report: dict[str, Any] | None = None,
         concept_report: dict[str, Any] | None = None,
         performance_report: dict[str, Any] | None = None,
+        data_validation_report: dict[str, Any] | None = None,
     ) -> AlertRecord | None:
         """Create and persist an alert from combined detector reports.
 
@@ -444,12 +551,26 @@ class AlertEngine:
         stats_signals = self._extract_statistical_signals(statistical_report)
         stream_trigger = self._stream_triggered(stream_report)
         concept_trigger = self._concept_triggered(concept_report)
+        performance_degraded = bool(
+            performance_report
+            and (
+                performance_report.get("performance_degradation") is True
+                or performance_report.get("degraded") is True
+            )
+        )
+        data_quality_warning_count = int(
+            (data_validation_report or {}).get("critical_warning_count", 0)
+            if isinstance(data_validation_report, dict)
+            else 0
+        )
 
         level, affected_features, drift_score, suppressed_by_cooldown = self._classify_alert(
             batch_id=batch_id,
             stats_signals=stats_signals,
             stream_triggered=stream_trigger,
             concept_triggered=concept_trigger,
+            performance_degraded=performance_degraded,
+            data_quality_warning_count=data_quality_warning_count,
         )
 
         if level is None:

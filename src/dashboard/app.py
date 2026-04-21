@@ -325,32 +325,29 @@ def _render_overview(
 ) -> pd.DataFrame:
     """Render Overview page."""
     st.subheader("Overview")
-    total_batches = len(drift_df.index) if not drift_df.empty else 0
+    total_batches = int(drift_df["batch_id"].nunique()) if not drift_df.empty and "batch_id" in drift_df.columns else 0
     drifted_batch_count = 0
     if not drift_df.empty and "statistical_drift" in drift_df.columns:
         for _, row in drift_df.iterrows():
             statistical_drift = row.get("statistical_drift")
             if not isinstance(statistical_drift, dict):
                 continue
+            summary = statistical_drift.get("summary", {})
+            if isinstance(summary, dict) and isinstance(summary.get("has_drift"), bool):
+                if summary.get("has_drift") is True:
+                    drifted_batch_count += 1
+                continue
 
-            feature_payloads: list[dict[str, Any]] = []
-            nested_features = statistical_drift.get("features")
-            if isinstance(nested_features, dict):
-                feature_payloads.extend(
-                    payload for payload in nested_features.values() if isinstance(payload, dict)
+            feature_payloads = statistical_drift.get("features", {})
+            if isinstance(feature_payloads, dict):
+                has_drift = any(
+                    isinstance(payload, dict) and payload.get("drift_detected") is True
+                    for payload in feature_payloads.values()
                 )
-            else:
-                feature_payloads.extend(
-                    payload
-                    for payload in statistical_drift.values()
-                    if isinstance(payload, dict)
-                )
+                if has_drift:
+                    drifted_batch_count += 1
 
-            # Count batches with any drift — never sum feature-level signals.
-            if any(feature_payload.get("drift_flag") is True for feature_payload in feature_payloads):
-                drifted_batch_count += 1
-
-    pct_with_drift = min((drifted_batch_count / total_batches) * 100.0, 100.0) if total_batches else 0.0
+    pct_with_drift = min((drifted_batch_count / total_batches) * 100.0, 100.0) if total_batches > 0 else 0.0
 
     last_high_days = _days_since_last_high(alerts_df)
     last_high_label = str(last_high_days) if last_high_days is not None else "N/A"

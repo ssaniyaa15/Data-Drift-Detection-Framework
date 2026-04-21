@@ -83,6 +83,18 @@ def _load_baseline_metrics(metrics_path: Path) -> dict[str, Any]:
         return json.load(metrics_file)
 
 
+def _ensure_required_columns(batch_df: pd.DataFrame, required_columns: list[str]) -> pd.DataFrame:
+    """Add missing required columns as NaN to keep downstream processing robust."""
+    missing = [column for column in required_columns if column not in batch_df.columns]
+    if not missing:
+        return batch_df
+    patched = batch_df.copy()
+    for column in missing:
+        patched[column] = np.nan
+    LOGGER.warning("Added missing required columns as NaN: %s", ", ".join(sorted(missing)))
+    return patched
+
+
 def _build_performance_report(
     batch_df: pd.DataFrame,
     batch_predictions: np.ndarray,
@@ -267,6 +279,7 @@ def main() -> None:
         timestamp = datetime.now(timezone.utc).isoformat()
 
         try:
+            batch_df = _ensure_required_columns(batch_df, list(SchemaValidator.EXPECTED_SCHEMA.keys()))
             validation_report = schema_validator.validate(batch_df)
             if validation_report.get("passed") is False:
                 LOGGER.warning(
@@ -299,6 +312,7 @@ def main() -> None:
                 stream_report=stream_report,
                 concept_report=concept_report,
                 performance_report=performance_report,
+                data_validation_report=validation_report,
             )
 
             if alert is not None:
