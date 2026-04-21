@@ -1,0 +1,7 @@
+[theme]
+base = "light"
+
+[ui]
+pageTitle = "Clinical Drift Monitor"
+pageIcon = "🩺"
+layout = "wide"

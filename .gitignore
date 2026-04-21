@@ -1,0 +1,37 @@
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Raw dataset artifacts (Kaggle data must not be redistributed)
+/data/raw/*.csv
+/data/raw/*.zip
+
+# Generated processed artifacts
+/data/processed/*.joblib
+/data/processed/*.json
+/data/processed/*.parquet
+/data/processed/*.db
+/data/processed/*.jsonl
+
+# IDE/editor metadata
+.vscode/
+.idea/
+.cursor/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Environment files
+.env
+.env.local
+
+# Streamlit secrets
+.streamlit/secrets.toml

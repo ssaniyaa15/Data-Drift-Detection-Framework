@@ -1,0 +1,103 @@
+# Drift detector thresholds used for statistical and concept checks.
+drift_thresholds:
+  # PSI threshold above which a feature is treated as shifted.
+  psi_threshold: 0.2
+  # KS/chi-square p-value threshold for statistical significance.
+  ks_p_value: 0.05
+  # Named severity levels used by alert classification.
+  alert_severity_levels:
+    - low
+    - medium
+    - high
+  # Optional explicit PSI bands for reporting and tuning.
+  psi_levels:
+    low: 0.1
+    medium: 0.2
+    high: 0.3
+
+# Number of batches for rolling PSI smoothing.
+rolling_window_batches: 5
+# Cooldown window that suppresses repeated HIGH alerts.
+alert_cooldown_batches: 5
+# Default monitoring batch size used by CLI workflows.
+batch_size: 500
+
+# Window sizes used for baseline/reference splits and long-horizon monitoring.
+window_sizes:
+  # Number of records used as stable baseline reference.
+  reference_window: 1000
+  # Monitoring window size for periodic evaluations.
+  monitoring_window: 250
+  # Retraining window trigger horizon.
+  retraining_window: 5000
+
+# Paths for data and model artifacts.
+paths:
+  # Input dataset location (Kaggle diabetes CSV).
+  raw_data_csv: "data/raw/diabetic_data.csv"
+  # Reference baseline parquet generated during preprocessing.
+  reference_parquet: "data/processed/reference.parquet"
+  # Drift log JSONL written during monitor mode.
+  drift_log: "data/processed/drift_log.jsonl"
+  # SQLite alert database path.
+  alerts_db: "data/processed/alerts.db"
+  # Baseline metric summary generated at training time.
+  baseline_metrics: "data/processed/baseline_metrics.json"
+  # Persisted transformed feature names.
+  feature_names: "data/processed/feature_names.json"
+  # Persisted preprocessing pipeline.
+  preprocessor: "data/processed/preprocessor.joblib"
+  # Persisted calibrated model artifact.
+  model: "data/processed/model.joblib"
+
+# Stream detector hyperparameters and severity scoring thresholds.
+stream_detectors:
+  # Severity boundaries for stream detector event labeling.
+  severity_thresholds:
+    low: 0.2
+    medium: 0.5
+  # ADWIN detector parameters.
+  adwin:
+    delta: 0.002
+    clock: 32
+    max_buckets: 5
+    min_window_length: 5
+    grace_period: 10
+  # DDM detector parameters.
+  ddm:
+    warm_start: 30
+    warning_threshold: 2.0
+    drift_threshold: 3.0
+  # Page-Hinkley detector parameters.
+  page_hinkley:
+    min_instances: 30
+    delta: 0.005
+    threshold: 50.0
+    alpha: 0.9999
+    mode: "both"
+
+# Concept-drift settings for feature-importance and calibration monitoring.
+concept_drift:
+  # Minimum Spearman correlation before feature-importance drift is flagged.
+  importance_corr_threshold: 0.7
+  # Maximum allowable calibration gap before calibration drift alerting.
+  calibration_gap_threshold: 0.1
+  # Sample size used for SHAP importance approximation.
+  shap_sample_size: 2000
+
+# Clinical feature weights used by weighted alert severity scoring.
+feature_weights:
+  A1Cresult: 3.0
+  max_glu_serum: 3.0
+  insulin: 2.5
+  metformin: 2.0
+  num_medications: 2.0
+  time_in_hospital: 2.0
+  num_lab_procedures: 1.5
+  num_diagnoses: 1.5
+  age: 1.0
+
+# Feature keys excluded from drift scoring because they are identifiers.
+id_columns_exclusion:
+  - encounter_id
+  - patient_nbr
